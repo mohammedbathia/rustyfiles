@@ -1534,10 +1534,9 @@ pub fn main() {
     // the dialog DLL started (a test build too) must not re-point the user's registrations.
     // The dock is a side process that only reads: it neither re-points the registrations nor cleans the main app's temp copies.
     // (nor from the switcher preview, a try-out of one window: it re-points nothing in the registry, config directory or not)
-    // (nor from a portable copy while the installed one is there: those registrations are the installed copy's, discussion 1208)
-    let portable_beside_installed = rf_win::portable::data_dir().is_some()
-        && std::env::var_os("LOCALAPPDATA").is_some_and(|d| std::path::Path::new(&d).join(r"rustyfiles\current\rustyfiles.exe").is_file());
-    let registers = pick.is_none() && !dock && !switcher_preview && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && !portable_beside_installed;
+    // Windows registrations belong to the installed app, never a portable test copy.
+    let portable = rf_win::portable::data_dir().is_some();
+    let registers = pick.is_none() && !dock && !switcher_preview && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && !portable;
     let _ = std::thread::Builder::new().name("rf-start-checks".into()).spawn(move || {
         // copies opened/copied out of archives days ago, and drops from archivers a transfer never finished with
         if !dock {

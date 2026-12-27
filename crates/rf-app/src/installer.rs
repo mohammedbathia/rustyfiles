@@ -12,15 +12,17 @@ use velopack::sources::{GithubSource, UpdateSource};
 use velopack::{VelopackAsset, VelopackAssetFeed};
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
-pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+/// The Windows MB build has a separate feed and package identity. Never fall back to upstream.
+pub const REPO: &str = "https://github.com/mohammedbathia/rustyfiles";
+const PACKAGE_ID: &str = "RustyFiles.MB";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
-pub const APP_ID: &str = "velopack.rustyfiles";
+pub const APP_ID: &str = "velopack.RustyFiles.MB";
 
 /// The id this copy's windows have on the taskbar: the portable copy's own, so that its windows neither group under the installed
 /// copy's pinned button nor start the installed copy from it (discussion 1208). Notifications keep [`APP_ID`], which is the one
 /// a shortcut is registered for.
 pub fn window_app_id() -> &'static str {
-    if rf_win::portable::data_dir().is_some() { "velopack.rustyfiles.portable" } else { APP_ID }
+    if rf_win::portable::data_dir().is_some() { "velopack.RustyFiles.MB.portable" } else { APP_ID }
 }
 
 /// Whether a process started with this first argument may apply a waiting update as it starts. Velopack does that before any code
@@ -72,9 +74,17 @@ pub fn startup() {
         .run();
 }
 
+/// Windows registrations belong to the installed app, even while testing a portable upgrade.
+fn isolated_profile() -> bool {
+    std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() || rf_win::portable::data_dir().is_some()
+}
+
 /// Registrations that are on follow this install: the default file manager, DirectLook's start
 /// with Windows, and the Open/Save dialog DLL (a per-build copy).
 fn after_install_or_update() {
+    if isolated_profile() {
+        return;
+    }
     let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return };
     if rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES) {
         let _ = rf_win::default_fm::enable(&me.display().to_string(), rf_win::default_fm::CLASSES);
@@ -104,6 +114,9 @@ fn ticks_dialogs(already_on: bool, turned_off_by_hand: bool) -> bool {
 /// An update of an installed copy that finds the dialogs off: the user turned them off (or did not take them at the first start's
 /// question), perhaps in a version that left no mark of that yet. The mark is written now (issue 3007).
 fn remember_dialogs_turned_off() {
+    if isolated_profile() {
+        return;
+    }
     if !rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES) {
         crate::mark_file_dialogs_off(true);
     }
@@ -111,6 +124,9 @@ fn remember_dialogs_turned_off() {
 
 /// Everything rustyfiles changed in Windows goes back (settings in %APPDATA% stay).
 fn before_uninstall() {
+    if isolated_profile() {
+        return;
+    }
     let classes = rf_win::default_fm::CLASSES;
     if rf_win::default_fm::is_enabled(classes) {
         let _ = rf_win::default_fm::disable(classes);
@@ -183,7 +199,7 @@ pub fn is_important(version: &str) -> bool {
 
 /// "0.8.7", "v0.8.7", "0.8.7-beta.1" as numbers (a pre-release counts as its version).
 fn version_parts(s: &str) -> Option<(u64, u64, u64)> {
-    let core = s.trim().trim_start_matches('v').split(['-', '+']).next()?;
+    let core = s.trim().trim_start_matches("mb-").trim_start_matches('v').split(['-', '+']).next()?;
     let mut it = core.split('.').map(|x| x.parse::<u64>().ok());
     Some((it.next()??, it.next()??, it.next()??))
 }
@@ -315,13 +331,31 @@ struct ChannelSource {
     channel: crate::settings::UpdateChannel,
 }
 
+/// Reject foreign packages and incomplete manifests before Velopack constructs a path.
+/// Velopack checks the downloaded package against this SHA-256 before staging it.
+fn mb_package(a: &VelopackAsset) -> bool {
+    a.PackageId.eq_ignore_ascii_case(PACKAGE_ID)
+        && a.Type.eq_ignore_ascii_case("Full")
+        && a.Size > 0
+        && a.SHA256.len() == 64 && a.SHA256.bytes().all(|b| b.is_ascii_hexdigit())
+        && !a.Version.is_empty() && a.Version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+        && !a.Version.contains("..")
+        && a.FileName.eq_ignore_ascii_case(&format!("{PACKAGE_ID}-{}-full.nupkg", a.Version))
+}
+
 impl UpdateSource for ChannelSource {
     fn get_release_feed(&self, channel: &str, app: &velopack::bundle::Manifest, staged_user_id: &str) -> Result<VelopackAssetFeed, velopack::Error> {
+        if !app.id.eq_ignore_ascii_case(PACKAGE_ID) || channel != "win" {
+            return Err(velopack::Error::Other("Unexpected RustyFiles MB update channel".into()));
+        }
         let mut feed = self.inner.get_release_feed(channel, app, staged_user_id)?;
-        feed.Assets.retain(|a| self.channel.accepts(&a.Version));
+        feed.Assets.retain(|a| mb_package(a) && self.channel.accepts(&a.Version));
         Ok(feed)
     }
     fn download_release_entry(&self, asset: &VelopackAsset, local_file: &Path, progress_sender: Option<std::sync::mpsc::Sender<i16>>) -> Result<(), velopack::Error> {
+        if !mb_package(asset) || !self.channel.accepts(&asset.Version) {
+            return Err(velopack::Error::Other("Invalid RustyFiles MB update package".into()));
+        }
         self.inner.download_release_entry(asset, local_file, progress_sender)
     }
 }
@@ -345,7 +379,7 @@ fn manager() -> Option<UpdateManager> {
 pub fn version_full() -> String {
     let built = env!("RUSTYFILES_BUILT").parse::<i64>().ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0));
     let when = built.map(|t| build_stamp(&t.with_timezone(&chrono::Local))).unwrap_or_default();
-    format!("{} · {} · {when}", version(), env!("RUSTYFILES_COMMIT"))
+    format!("{} · MB · {} · {when}", version(), env!("RUSTYFILES_COMMIT"))
 }
 
 fn build_stamp<Tz: chrono::TimeZone>(when: &chrono::DateTime<Tz>) -> String
@@ -598,7 +632,7 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
 /// Starts the background checks: soon after start, then every 2 hours (when auto-download is
 /// on; the Check button works either way). Calls `changed` on the UI thread after each.
 pub fn spawn_checks(cx: &mut gpui::App, changed: impl Fn(&mut gpui::App) + 'static) {
-    // test copies don't look for updates, unless they fake one (RUSTYFILES_FAKE_UPDATE)
+    // Test profiles stay offline by default. A portable upgrade test can use the real MB feed.
     let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
     // the Store edition: the Store updates it, the checks below ask the Store (asked first, so that a test copy of the package says
     // so too)
@@ -606,7 +640,8 @@ pub fn spawn_checks(cx: &mut gpui::App, changed: impl Fn(&mut gpui::App) + 'stat
         log::info!("store edition: package {}", rf_win::package::full_name().unwrap_or_default());
         set(State::Store);
     }
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() && !fake {
+    let upgrade_test = std::env::var_os("RUSTYFILES_TEST_UPDATES").is_some() && rf_win::portable::data_dir().is_some();
+    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() && !fake && !upgrade_test {
         return;
     }
     cx.spawn(async move |cx| {
@@ -962,7 +997,7 @@ mod tests {
             .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .build()
             .into();
-        let body = agent.get("https://api.github.com/repos/gelenmedya/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
+        let body = agent.get("https://api.github.com/repos/mohammedbathia/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
         println!("{} bytes", body.len());
         assert!(body.contains("releases.win.json"));
     }
@@ -1146,6 +1181,23 @@ mod start_apply_tests {
 #[cfg(test)]
 mod important_tests {
     use super::{IMPORTANT_MARK, any_important, version_parts};
+
+    #[test]
+    fn mb_only_accepts_its_own_full_package_with_a_sha256() {
+        use super::{mb_package, VelopackAsset};
+        let good = VelopackAsset {
+            PackageId: "RustyFiles.MB".into(), Version: "1.3.4".into(), Type: "Full".into(),
+            FileName: "RustyFiles.MB-1.3.4-full.nupkg".into(), SHA256: "af".repeat(32), Size: 400, ..Default::default()
+        };
+        assert!(mb_package(&good));
+        assert!(!mb_package(&VelopackAsset { PackageId: "rustyfiles".into(), ..good.clone() }));
+        assert!(!mb_package(&VelopackAsset { SHA256: String::new(), ..good.clone() }));
+        assert!(!mb_package(&VelopackAsset { SHA256: "zz".repeat(32), ..good.clone() }));
+        assert!(!mb_package(&VelopackAsset { Type: "Delta".into(), ..good.clone() }));
+        assert!(!mb_package(&VelopackAsset { Version: "2.0.0".into(), ..good.clone() }));
+        assert!(!mb_package(&VelopackAsset { FileName: "../unexpected.nupkg".into(), ..good }));
+        assert_eq!(version_parts("mb-v1.3.4"), Some((1, 3, 4)));
+    }
 
     #[test]
     fn versions_are_read_as_numbers() {
