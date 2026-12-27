@@ -130,7 +130,8 @@ if ($Mode -eq 'Build') {
 }
 
 $record = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-if ($record.repo -cne $repo -or $record.version -cne $version -or $record.commit -cne $commit -or
+$expected = if ($Mode -eq 'Verify') { Invoke-Checked git.exe rev-parse "refs/tags/$tag" } else { $commit }
+if ($record.repo -cne $repo -or $record.version -cne $version -or $record.commit -cne $expected -or
     !([IO.Path]::GetFullPath($record.folder).StartsWith("$work\builds\",[StringComparison]::OrdinalIgnoreCase))) {
     throw 'The build does not match this checkout. Run the build again.'
 }
@@ -158,8 +159,12 @@ if ($Mode -eq 'Publish') {
     $remote = Invoke-Checked gh.exe api "repos/$repo" | ConvertFrom-Json
     if ($remote.full_name -cne $repo -or $remote.private) { throw 'Unexpected GitHub destination.' }
     $releases = @(Invoke-Checked gh.exe api "repos/$repo/releases?per_page=100" | ConvertFrom-Json)
+    $retryDraft = $false
     foreach ($release in $releases) {
-        if ($release.tag_name -eq $tag) { throw "Release or draft $tag already exists. Inspect it on GitHub." }
+        if ($release.tag_name -eq $tag) {
+            if (!$release.draft -or $release.body -notmatch $commit) { throw "Release or unrelated draft $tag already exists." }
+            $retryDraft = $true
+        }
         if (!$release.draft -and !$release.prerelease -and $release.tag_name -match '^(?:mb-)?v(\d+\.\d+\.\d+)$' -and
             [version]$Matches[1] -ge [version]$version) { throw 'Choose a newer version.' }
     }
@@ -182,10 +187,13 @@ if ($Mode -eq 'Publish') {
     )
     $report | Set-Content -LiteralPath "$run\published-notes.md" -Encoding utf8
     $uploads = @($public | ForEach-Object { Join-Path $out $_ })
-    gh.exe release create $tag --repo $repo --draft --verify-tag --title "$title $version" --notes-file "$run\published-notes.md" @uploads
-    if ($LASTEXITCODE) { throw 'Draft creation or upload failed. Inspect GitHub before continuing.' }
-    $draft = Invoke-Checked gh.exe release view $tag --repo $repo --json isDraft,assets,tagName | ConvertFrom-Json
-    if (!$draft.isDraft -or $draft.tagName -cne $tag -or @($draft.assets).Count -ne $public.Count) { throw 'Incomplete draft.' }
+    if (!$retryDraft) {
+        gh.exe release create $tag --repo $repo --draft --verify-tag --title "$title $version" --notes-file "$run\published-notes.md" @uploads
+        if ($LASTEXITCODE) { throw 'Draft creation or upload failed. Inspect GitHub before continuing.' }
+    }
+    $draft = Invoke-Checked gh.exe release view $tag --repo $repo --json 'isDraft,assets,tagName,body' | ConvertFrom-Json
+    if (!$draft.isDraft -or $draft.tagName -cne $tag -or $draft.body -notmatch $commit -or
+        @($draft.assets).Count -ne $public.Count) { throw 'Incomplete or unrelated draft.' }
     foreach ($name in $public) {
         $asset = @($draft.assets | Where-Object name -CEQ $name)
         $file = Get-Item -LiteralPath "$out\$name"
