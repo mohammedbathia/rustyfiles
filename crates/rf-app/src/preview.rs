@@ -202,7 +202,7 @@ fn is_markdown(e: &Entry) -> bool {
 }
 
 /// Types whose properties hold more than the file system knows (a length, a resolution, an author).
-fn is_rich(e: &Entry) -> bool {
+pub(crate) fn is_rich(e: &Entry) -> bool {
     matches!(icons::category(e), Category::Image | Category::Video | Category::Audio | Category::Pdf | Category::Document | Category::Spreadsheet)
 }
 
@@ -1320,6 +1320,8 @@ fn media_value_is_machine_graph(value: &str) -> bool {
         && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(value).is_ok()
 }
 
+pub(crate) const VERSION_LABEL: &str = "Sürüm";
+
 pub(crate) fn item_property_rows(
     path: &Path,
     e: &Entry,
@@ -1336,7 +1338,9 @@ pub(crate) fn item_property_rows(
         rows.push((t!("Boyut"), size_and_bytes(e.size)));
     }
     for (label, value) in media {
-        if !media_value_is_machine_graph(value) {
+        if *label == VERSION_LABEL {
+            rows.insert(1, (crate::i18n::t(label), value.clone()));
+        } else if !media_value_is_machine_graph(value) {
             rows.push((crate::i18n::t(label), value.clone()));
         }
     }
@@ -2102,6 +2106,19 @@ mod tests {
         let rows = item_property_rows(path, &entry, Some("measured size".into()), &[]);
         assert_eq!(rows.len(), 5);
         assert!(rows.iter().any(|(_, value)| value == "measured size"));
+    }
+
+    #[test]
+    fn program_version_comes_between_type_and_size_only_when_available() {
+        let entry = Entry::new("demo.exe", EntryKind::File, 1024, 0, 0, 0);
+        let path = Path::new(r"C:\sample\demo.exe");
+        let mut expected = item_property_rows(path, &entry, None, &[]);
+        assert_eq!(expected[0].0, crate::i18n::t("Tür"));
+        assert_eq!(expected[1].0, crate::i18n::t("Boyut"));
+        assert!(!expected.iter().any(|(label, _)| *label == crate::i18n::t("Sürüm")));
+        expected.insert(1, (crate::i18n::t("Sürüm"), "2.4.6.8".into()));
+        let props = [(super::VERSION_LABEL, "2.4.6.8".to_string())];
+        assert_eq!(item_property_rows(path, &entry, None, &props), expected);
     }
 
     #[test]

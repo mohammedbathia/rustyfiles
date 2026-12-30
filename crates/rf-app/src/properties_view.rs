@@ -494,7 +494,7 @@ fn ext_of(p: &Path) -> String {
 }
 
 /// Programs and other files that carry a version resource.
-fn is_pe(p: &Path) -> bool {
+pub(crate) fn is_pe(p: &Path) -> bool {
     matches!(ext_of(p).as_str(), "exe" | "dll" | "sys" | "ocx" | "cpl" | "scr" | "drv" | "efi" | "mui" | "ax" | "com")
 }
 

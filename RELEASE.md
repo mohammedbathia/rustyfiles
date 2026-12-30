@@ -1,4 +1,8 @@
-## RustyFiles MB 1.3.4
+## RustyFiles MB 1.3.5
+
+Hover over an EXE or DLL to see **Version** directly below **Type**. The card shows the file version first and uses the product version if the file version is missing. Files without version information keep their usual layout.
+
+RustyFiles reads the version in the background without launching the program. Hovering skips online-only files.
 
 Download **RustyFiles.MB-win-Setup.exe** for x64 Windows.
 

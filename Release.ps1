@@ -69,8 +69,8 @@ function Build-App {
         cargo.exe fetch --locked --target x86_64-pc-windows-msvc
         if ($LASTEXITCODE) { throw 'Locked Cargo fetch failed.' }
     }
-    cargo.exe test --frozen -p rf-app --lib -- installer:: bug_report_tests:: --test-threads=2
-    if ($LASTEXITCODE) { throw 'Installer tests failed.' }
+    cargo.exe test --frozen -p rf-app --lib -- installer:: bug_report_tests:: hover_media_tests:: hover_tip::tests:: preview::tests:: --test-threads=2
+    if ($LASTEXITCODE) { throw 'Release tests failed.' }
     # DirectLook is built by rf-launcher. Only its compatibility executable is staged.
     cargo.exe build --release --frozen --jobs 4 -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
     if ($LASTEXITCODE) { throw 'Release build failed.' }

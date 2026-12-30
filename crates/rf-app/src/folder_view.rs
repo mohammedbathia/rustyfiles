@@ -262,6 +262,26 @@ const MONTHS: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Hazira
 
 type HoverMedia = Vec<(&'static str, String)>;
 
+/// Pick a reader without touching the disk. Hovering must never download an online-only file.
+fn hover_property_reader(entry: &Entry, path: &Path) -> Option<fn(&Path) -> HoverMedia> {
+    if entry.is_dir() || entry.is_cloud_placeholder() {
+        return None;
+    }
+    if !entry.link && crate::properties_view::is_pe(path) {
+        return Some(program_hover_properties);
+    }
+    crate::preview::is_rich(entry).then_some(rf_win::props::media_props)
+}
+
+/// Read the same numeric file version as Properties. The product can have a different release number.
+fn program_hover_properties(path: &Path) -> HoverMedia {
+    rf_win::pe::info(path)
+        .and_then(|pe| pe.version.or(pe.product_version))
+        .filter(|version| !version.trim().is_empty())
+        .map(|version| vec![(crate::preview::VERSION_LABEL, version)])
+        .unwrap_or_default()
+}
+
 /// The date and the size a file had when its details were read. A file written again under the same name has another stamp.
 type HoverStamp = (i64, u64);
 type HoverMediaMap = HashMap<PathBuf, (HoverStamp, Arc<HoverMedia>)>;
@@ -7448,12 +7468,15 @@ impl FolderView {
         }
         let Some(&ei) = self.visible.get(vi) else { return };
         let path = self.path_of(ei);
-        let s = cx.global::<crate::settings::Settings>();
-        if s.item_hover_details && !crate::fluent_menu::is_open(cx) && !self.native_menu && !self.pointer_away && self.renaming.is_none() {
+        if !cx.global::<crate::settings::Settings>().item_hover_details {
+            return;
+        }
+        if !crate::fluent_menu::is_open(cx) && !self.native_menu && !self.pointer_away && self.renaming.is_none() {
             let entry = self.entries[ei as usize].clone();
             let folder_size = path.as_ref().filter(|_| entry.is_dir()).and_then(|p| self.hover_size_text(p, cx));
             let media: HoverMedia = path
                 .as_ref()
+                .filter(|_| !entry.is_cloud_placeholder())
                 .and_then(|p| hover_media_kept(&hover_media_cache().lock(), p, (entry.modified_ms, entry.size)))
                 .map(|m| (*m).clone())
                 .unwrap_or_default();
@@ -7503,18 +7526,10 @@ impl FolderView {
             self.stop_hover_walk(&prev);
         }
         self.hover_detail_target = Some((path.clone(), serial));
-        if self.entries[ei as usize].is_dir() {
-            return;
-        }
         let entry = &self.entries[ei as usize];
+        let Some(read_properties) = hover_property_reader(entry, &path) else { return };
         let stamp: HoverStamp = (entry.modified_ms, entry.size);
-        if entry.is_cloud_placeholder()
-            || !matches!(
-                icons::category(entry),
-                Category::Image | Category::Video | Category::Audio | Category::Pdf | Category::Document | Category::Spreadsheet
-            )
-            || hover_media_kept(&hover_media_cache().lock(), &path, stamp).is_some()
-        {
+        if hover_media_kept(&hover_media_cache().lock(), &path, stamp).is_some() {
             return;
         }
         {
@@ -7533,7 +7548,7 @@ impl FolderView {
                 return;
             }
             let query_path = path.clone();
-            let media = cx.background_spawn(async move { rf_win::props::media_props(&query_path) }).await;
+            let media = cx.background_spawn(async move { read_properties(&query_path) }).await;
             let media_for_tip = media.clone();
             {
                 let mut cache = hover_media_cache().lock();
@@ -14632,6 +14647,31 @@ fn hover_select_action(already_selected: bool, busy: bool, ctrl: bool, shift: bo
 mod hover_media_tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    #[test]
+    fn only_local_programs_and_supported_media_need_hover_reads() {
+        use rf_core::{Entry, EntryKind, attrs};
+        let reader = |name: &str, kind, attrs| {
+            super::hover_property_reader(&Entry::new(name, kind, 42, 0, 0, attrs), Path::new(name))
+        };
+        for name in ["demo.EXE", "lib.dll", "photo.jpg"] {
+            assert!(reader(name, EntryKind::File, 0).is_some());
+            for flag in [attrs::OFFLINE, attrs::RECALL_ON_OPEN, attrs::RECALL_ON_DATA_ACCESS] {
+                assert!(reader(name, EntryKind::File, flag).is_none());
+            }
+        }
+        assert!(reader("demo.exe", EntryKind::Dir, 0).is_none());
+        assert!(reader("notes.txt", EntryKind::File, 0).is_none());
+        assert!(super::program_hover_properties(Path::new("missing-program-for-hover-test.exe")).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_hover_uses_the_file_version_from_properties() {
+        let path = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        let version = rf_win::pe::info(&path).unwrap().version.unwrap();
+        assert_eq!(super::program_hover_properties(&path), vec![(crate::preview::VERSION_LABEL, version)]);
+    }
 
     /// Issue 3413: details read for a file are not shown for another file written under its name.
     #[test]
